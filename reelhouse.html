@@ -42,6 +42,8 @@ h2{font-size:18px;padding:0 4vw 8px}
 .bar{position:absolute;left:0;bottom:0;height:4px;background:var(--accent)}
 .card p{font-size:13px;margin-top:6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .card small{color:var(--dim)}
+.controls{display:flex;gap:10px;padding:0 4vw 10px}
+.controls select{background:var(--panel);border:1px solid #2a3040;border-radius:6px;padding:9px 12px;font-size:16px}
 .note{padding:14px 4vw;color:var(--dim)}
 dialog{margin:auto;width:min(900px,96vw);max-height:94vh;background:var(--panel);color:var(--text);border:0;border-radius:12px;overflow:auto}
 dialog::backdrop{background:rgba(0,0,0,.82)}
@@ -58,7 +60,7 @@ video,iframe{width:100%;aspect-ratio:16/9;background:#000;border:0;display:block
 <header>
   <span class="logo">Reelhouse</span>
   <nav id="nav"></nav>
-  <input id="search" type="search" placeholder="Search movies and shows" aria-label="Search">
+  <input id="search" type="search" placeholder="Title, person or topic" aria-label="Search">
 </header>
 <div id="hero" hidden></div>
 <main id="main"></main>
@@ -84,7 +86,11 @@ const SHELVES = {
     ['Game shows', 'collection:classic_tv AND subject:"game show"']
   ]
 };
-const SCOPE = 'collection:(feature_films OR classic_tv OR silent_films OR classic_cartoons OR Comedy_Films OR Film_Noir OR SciFi_Horror)';
+const FILMS = 'feature_films OR silent_films OR classic_cartoons OR Comedy_Films OR Film_Noir OR SciFi_Horror';
+const KINDS = { all: ['Movies and TV', `${FILMS} OR classic_tv`], movies: ['Movies', FILMS], tv: ['TV shows', 'classic_tv'] };
+const SORTS = { 'downloads desc': 'Most views', 'week desc': 'Popular this week', 'date desc': 'Newest', 'date asc': 'Oldest' };
+let kind = 'all', order = 'downloads desc';
+const views = n => new Intl.NumberFormat('en', { notation: 'compact' }).format(n);
 
 const $ = id => document.getElementById(id);
 const el = (tag, props = {}, ...kids) => {
@@ -100,14 +106,14 @@ const one = v => Array.isArray(v) ? v[0] : v;
 const img = id => `${API}/services/img/${encodeURIComponent(id)}`;
 const plain = html => new DOMParser().parseFromString([].concat(html || '').join(' '), 'text/html').body.textContent.trim();
 
-async function search(query, rows = 24, page = 1) {
+async function search(query, rows = 24, page = 1, sort = 'downloads desc') {
   const p = new URLSearchParams({ q: `(${query}) AND mediatype:movies AND -access-restricted-item:true`, rows, page, output: 'json' });
-  for (const f of ['identifier', 'title', 'year', 'description']) p.append('fl[]', f);
-  p.append('sort[]', 'downloads desc');
+  for (const f of ['identifier', 'title', 'year', 'description', 'downloads']) p.append('fl[]', f);
+  p.append('sort[]', sort);
   const r = await fetch(`${API}/advancedsearch.php?${p}`);
   if (!r.ok) throw new Error(r.status);
   return (await r.json()).response.docs.map(d => ({
-    id: d.identifier, title: one(d.title) || d.identifier, year: one(d.year) || '', desc: plain(d.description).slice(0, 400)
+    id: d.identifier, title: one(d.title) || d.identifier, year: one(d.year) || '', views: d.downloads || 0, desc: plain(d.description).slice(0, 400)
   }));
 }
 
@@ -121,7 +127,7 @@ function card(item) {
     thumb.append(bar);
   }
   return el('button', { className: 'card', title: item.title, onclick: () => open(item) },
-    thumb, el('p', { textContent: item.title }), el('small', { textContent: item.year }));
+    thumb, el('p', { textContent: item.title }), el('small', { textContent: [item.year, item.views && `${views(item.views)} views`].filter(Boolean).join(' · ') }));
 }
 
 function shelf(title, items) {
@@ -150,7 +156,8 @@ function render() {
   $('hero').hidden = true;
   [...$('nav').children].forEach(b => b.classList.toggle('on', b.dataset.tab === tab));
   const q = $('search').value.replace(/[^\p{L}\p{N}\s']/gu, ' ').trim().replace(/\b(AND|OR|NOT)\b/g, m => m.toLowerCase());
-  if (q) return grid(`Results for “${q}”`, `title:(${q}) AND ${SCOPE}`, mine);
+  const scope = `collection:(${KINDS[kind][1]})`;
+  if (q) return grid(`Results for “${q}”`, `(title:(${q}) OR creator:(${q}) OR subject:(${q})) AND ${scope}`, `title:(${q}) AND ${scope}`, mine);
   if (tab === 'list') {
     const list = store.get('list', []);
     main.append(list.length
@@ -177,21 +184,34 @@ function render() {
   });
 }
 
-async function grid(title, query, mine, page = 1) {
+function controls() {
+  const pick = (label, options, value, set) => {
+    const box = el('select', { ariaLabel: label, onchange: () => { set(box.value); render(); } },
+      ...options.map(([v, t]) => el('option', { value: v, textContent: t })));
+    box.value = value;
+    return box;
+  };
+  return el('div', { className: 'controls' },
+    pick('Type', Object.entries(KINDS).map(([k, v]) => [k, v[0]]), kind, v => kind = v),
+    pick('Sort by', Object.entries(SORTS), order, v => order = v));
+}
+
+async function grid(title, query, fallback, mine, page = 1) {
   const main = $('main');
-  if (page === 1) main.replaceChildren(el('section', {}, el('h2', { textContent: title }), el('div', { className: 'grid' })),
+  if (page === 1) main.replaceChildren(el('section', {}, el('h2', { textContent: title }), controls(), el('div', { className: 'grid' })),
     el('p', { className: 'note', id: 'status' }));
   const status = $('status');
   status.textContent = 'Searching…';
   try {
-    const items = await search(query, 48, page);
+    // If the broad search is refused, fall back to a plain title search.
+    const items = await search(query, 48, page, order).catch(() => search(fallback, 48, page, order));
     if (mine !== view) return;
     main.querySelector('.grid').append(...items.map(card));
     status.textContent = page === 1 && !items.length ? 'No matches. Try a shorter title.' : '';
-    if (items.length === 48) status.append(el('button', { className: 'btn', textContent: 'Load more', onclick: () => grid(title, query, mine, page + 1) }));
+    if (items.length === 48) status.append(el('button', { className: 'btn', textContent: 'Load more', onclick: () => grid(title, query, fallback, mine, page + 1) }));
   } catch {
     if (mine !== view) return;
-    status.replaceChildren('Search failed. ', el('button', { className: 'btn', textContent: 'Retry', onclick: () => grid(title, query, mine, page) }));
+    status.replaceChildren('Search failed. ', el('button', { className: 'btn', textContent: 'Retry', onclick: () => grid(title, query, fallback, mine, page) }));
   }
 }
 
