@@ -1,0 +1,307 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Reelhouse</title>
+<meta name="theme-color" content="#0b0d12">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Reelhouse">
+<style>
+:root{--bg:#0b0d12;--panel:#151922;--text:#f2f0ea;--dim:#9aa0ad;--accent:#ffb000}
+*{box-sizing:border-box;margin:0;padding:0}
+[hidden]{display:none!important}
+body{background:var(--bg);color:var(--text);font:15px/1.5 system-ui,-apple-system,sans-serif;padding-bottom:60px}
+button,input,select{font:inherit;color:inherit}
+button{cursor:pointer;border:0;background:none}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+header{position:sticky;top:0;z-index:5;display:flex;flex-wrap:wrap;gap:8px 20px;align-items:center;padding:12px 4vw;background:rgba(11,13,18,.94)}
+.logo{font-weight:800;font-size:22px;color:var(--accent);letter-spacing:-.5px}
+nav{display:flex;gap:4px}
+nav button{padding:6px 10px;color:var(--dim)}
+nav button.on{color:var(--text);box-shadow:inset 0 -2px var(--accent)}
+#search{margin-left:auto;flex:0 1 280px;min-width:160px;background:var(--panel);border:1px solid #2a3040;border-radius:20px;padding:7px 14px}
+#hero{position:relative;min-height:min(56vh,480px);display:flex;align-items:flex-end;padding:40px 4vw;overflow:hidden}
+#hero .art{position:absolute;inset:-30px;background-size:cover;background-position:center;filter:blur(14px) brightness(.4)}
+#hero .shade{position:absolute;inset:0;background:linear-gradient(transparent 40%,var(--bg))}
+#hero .body{position:relative;max-width:620px}
+h1{font-size:clamp(26px,5vw,48px);line-height:1.1;margin-bottom:10px}
+.meta{color:var(--dim);margin-bottom:8px}
+.clamp{display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+.btn{display:inline-block;background:var(--panel);padding:10px 22px;border-radius:6px;font-weight:600;margin:16px 8px 0 0;border:1px solid #2a3040;text-decoration:none;color:var(--text)}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:#141000}
+section{padding:14px 0 0}
+h2{font-size:18px;padding:0 4vw 8px}
+.row{display:flex;gap:12px;overflow-x:auto;padding:6px 4vw 12px;scroll-snap-type:x proximity;scroll-padding:0 4vw}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:16px 12px;padding:6px 4vw}
+.card{flex:0 0 clamp(140px,17vw,210px);text-align:left;scroll-snap-align:start;transition:transform .15s}
+.grid .card{flex:auto;min-width:0}
+.card:hover{transform:scale(1.05)}
+.thumb{aspect-ratio:4/3;border-radius:8px;background:var(--panel) center/contain no-repeat;position:relative;overflow:hidden}
+.bar{position:absolute;left:0;bottom:0;height:4px;background:var(--accent)}
+.card p{font-size:13px;margin-top:6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.card small{color:var(--dim)}
+.note{padding:14px 4vw;color:var(--dim)}
+dialog{margin:auto;width:min(900px,96vw);max-height:94vh;background:var(--panel);color:var(--text);border:0;border-radius:12px;overflow:auto}
+dialog::backdrop{background:rgba(0,0,0,.82)}
+.close{position:sticky;top:8px;float:right;margin:8px;z-index:2;background:#000c;width:36px;height:36px;border-radius:50%}
+video,iframe{width:100%;aspect-ratio:16/9;background:#000;border:0;display:block}
+.info{padding:20px 24px 28px}
+.info h3{font-size:24px;line-height:1.2}
+.eps{list-style:none;margin-top:18px;max-height:320px;overflow:auto}
+.eps button{width:100%;text-align:left;padding:10px 12px;border-bottom:1px solid #262c3a}
+.eps button.on{color:var(--accent);background:#0005}
+</style>
+</head>
+<body>
+<header>
+  <span class="logo">Reelhouse</span>
+  <nav id="nav"></nav>
+  <input id="search" type="search" placeholder="Search movies and shows" aria-label="Search">
+</header>
+<div id="hero" hidden></div>
+<main id="main"></main>
+<dialog id="dlg" aria-label="Title details"></dialog>
+
+<script>
+const API = 'https://archive.org';
+// Each shelf: [title, Internet Archive query]. Edit these to add your own rows.
+const SHELVES = {
+  movies: [
+    ['Popular movies', 'collection:feature_films'],
+    ['Comedy', 'collection:Comedy_Films'],
+    ['Film noir', 'collection:Film_Noir'],
+    ['Sci-fi and horror', 'collection:SciFi_Horror'],
+    ['Silent classics', 'collection:silent_films'],
+    ['Cartoons', 'collection:classic_cartoons']
+  ],
+  tv: [
+    ['Popular classic TV', 'collection:classic_tv'],
+    ['TV comedy', 'collection:classic_tv AND subject:comedy'],
+    ['Westerns', 'collection:classic_tv AND subject:western'],
+    ['Mystery and crime', 'collection:classic_tv AND subject:(mystery OR crime OR detective)'],
+    ['Game shows', 'collection:classic_tv AND subject:"game show"']
+  ]
+};
+const SCOPE = 'collection:(feature_films OR classic_tv OR silent_films OR classic_cartoons OR Comedy_Films OR Film_Noir OR SciFi_Horror)';
+
+const $ = id => document.getElementById(id);
+const el = (tag, props = {}, ...kids) => {
+  const n = Object.assign(document.createElement(tag), props);
+  n.append(...kids.filter(Boolean));
+  return n;
+};
+const store = {
+  get(k, d) { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } },
+  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} }
+};
+const one = v => Array.isArray(v) ? v[0] : v;
+const img = id => `${API}/services/img/${encodeURIComponent(id)}`;
+const plain = html => new DOMParser().parseFromString([].concat(html || '').join(' '), 'text/html').body.textContent.trim();
+
+async function search(query, rows = 24, page = 1) {
+  const p = new URLSearchParams({ q: `(${query}) AND mediatype:movies AND -access-restricted-item:true`, rows, page, output: 'json' });
+  for (const f of ['identifier', 'title', 'year', 'description']) p.append('fl[]', f);
+  p.append('sort[]', 'downloads desc');
+  const r = await fetch(`${API}/advancedsearch.php?${p}`);
+  if (!r.ok) throw new Error(r.status);
+  return (await r.json()).response.docs.map(d => ({
+    id: d.identifier, title: one(d.title) || d.identifier, year: one(d.year) || '', desc: plain(d.description).slice(0, 400)
+  }));
+}
+
+function card(item) {
+  const prog = Object.values(store.get('progress', {})[item.id]?.files || {}).at(-1);
+  const thumb = el('div', { className: 'thumb' });
+  thumb.style.backgroundImage = `url("${img(item.id)}")`;
+  if (prog?.d) {
+    const bar = el('span', { className: 'bar' });
+    bar.style.width = `${Math.min(100, prog.t / prog.d * 100)}%`;
+    thumb.append(bar);
+  }
+  return el('button', { className: 'card', title: item.title, onclick: () => open(item) },
+    thumb, el('p', { textContent: item.title }), el('small', { textContent: item.year }));
+}
+
+function shelf(title, items) {
+  return el('section', {}, el('h2', { textContent: title }), el('div', { className: 'row' }, ...items.map(card)));
+}
+
+function hero(item) {
+  const h = $('hero');
+  const art = el('div', { className: 'art' });
+  art.style.backgroundImage = `url("${img(item.id)}")`;
+  h.replaceChildren(art, el('div', { className: 'shade' }), el('div', { className: 'body' },
+    el('h1', { textContent: item.title }),
+    el('div', { className: 'meta', textContent: item.year }),
+    el('p', { className: 'clamp', textContent: item.desc }),
+    el('button', { className: 'btn primary', textContent: '▶ Play', onclick: () => open(item, true) }),
+    el('button', { className: 'btn', textContent: 'More info', onclick: () => open(item) })));
+  h.hidden = false;
+}
+
+let tab = 'home', view = 0;
+
+function render() {
+  const mine = ++view;
+  const main = $('main');
+  main.replaceChildren();
+  $('hero').hidden = true;
+  [...$('nav').children].forEach(b => b.classList.toggle('on', b.dataset.tab === tab));
+  const q = $('search').value.replace(/[^\p{L}\p{N}\s']/gu, ' ').trim().replace(/\b(AND|OR|NOT)\b/g, m => m.toLowerCase());
+  if (q) return grid(`Results for “${q}”`, `title:(${q}) AND ${SCOPE}`, mine);
+  if (tab === 'list') {
+    const list = store.get('list', []);
+    main.append(list.length
+      ? el('section', {}, el('h2', { textContent: 'My list' }), el('div', { className: 'grid' }, ...list.map(card)))
+      : el('p', { className: 'note', textContent: 'Your list is empty. Open a title and choose “Add to My List”.' }));
+    return;
+  }
+  const watching = Object.values(store.get('progress', {})).sort((a, b) => b.at - a.at).map(p => p.item);
+  if (tab === 'home' && watching.length) main.append(shelf('Continue watching', watching.slice(0, 20)));
+  const shelves = tab === 'home' ? [...SHELVES.movies.slice(0, 3), ...SHELVES.tv.slice(0, 3)] : SHELVES[tab];
+  shelves.forEach(async ([title, query], i) => {
+    const slot = el('div', {}, el('p', { className: 'note', textContent: `Loading ${title}…` }));
+    main.append(slot);
+    try {
+      const items = await search(query);
+      if (mine !== view) return;
+      if (!items.length) return slot.remove();
+      slot.replaceChildren(shelf(title, items));
+      if (i === 0) hero(items[Math.floor(Math.random() * Math.min(10, items.length))]);
+    } catch {
+      slot.replaceChildren(el('p', { className: 'note', textContent: `Couldn't load ${title}. Internet Archive may be busy.` }),
+        el('button', { className: 'btn', textContent: 'Retry', onclick: render }));
+    }
+  });
+}
+
+async function grid(title, query, mine, page = 1) {
+  const main = $('main');
+  if (page === 1) main.replaceChildren(el('section', {}, el('h2', { textContent: title }), el('div', { className: 'grid' })),
+    el('p', { className: 'note', id: 'status' }));
+  const status = $('status');
+  status.textContent = 'Searching…';
+  try {
+    const items = await search(query, 48, page);
+    if (mine !== view) return;
+    main.querySelector('.grid').append(...items.map(card));
+    status.textContent = page === 1 && !items.length ? 'No matches. Try a shorter title.' : '';
+    if (items.length === 48) status.append(el('button', { className: 'btn', textContent: 'Load more', onclick: () => grid(title, query, mine, page + 1) }));
+  } catch {
+    if (mine !== view) return;
+    status.replaceChildren('Search failed. ', el('button', { className: 'btn', textContent: 'Retry', onclick: () => grid(title, query, mine, page) }));
+  }
+}
+
+// One entry per episode or film, using the most browser-friendly copy of each.
+function playable(files) {
+  const rank = f => {
+    const n = f.name.toLowerCase();
+    if (n.endsWith('.mp4')) return /h\.264/i.test(f.format) ? 4 : 3;
+    if (n.endsWith('.webm')) return 2;
+    if (n.endsWith('.ogv')) return 1;
+    return 0;
+  };
+  const best = new Map();
+  for (const f of files) {
+    if (!rank(f) || f.private === 'true') continue;
+    const key = [].concat(f.original || f.name)[0].replace(/\.[^.]+$/, '');
+    if (!best.has(key) || rank(f) > rank(best.get(key))) best.set(key, f);
+  }
+  return [...best].sort((a, b) => a[0].localeCompare(b[0], undefined, { numeric: true }))
+    .map(([key, f]) => ({ name: f.name, title: f.title || key.split('/').pop().replace(/[_]+/g, ' ') }));
+}
+
+const dlg = $('dlg');
+let opened = 0;
+
+function closeDialog() {
+  opened++;
+  dlg.querySelector('video')?.pause();
+  dlg.replaceChildren();
+}
+dlg.addEventListener('close', () => { if (dlg.open) return; closeDialog(); if (!$('search').value) render(); });
+
+async function open(item, autoplay = false) {
+  const mine = ++opened;
+  const stage = el('div');
+  const poster = el('video', { poster: img(item.id) });
+  stage.append(poster);
+  const status = el('p', { className: 'meta', textContent: 'Loading video…' });
+  const actions = el('div');
+  const eps = el('ul', { className: 'eps' });
+  const listBtn = el('button', { className: 'btn' });
+  const inList = () => store.get('list', []).some(x => x.id === item.id);
+  const label = () => listBtn.textContent = inList() ? '✓ In My List' : '+ Add to My List';
+  listBtn.onclick = () => {
+    const rest = store.get('list', []).filter(x => x.id !== item.id);
+    store.set('list', inList() ? rest : [item, ...rest]);
+    label();
+  };
+  label();
+  actions.append(listBtn, el('a', { className: 'btn', textContent: 'View on Internet Archive', href: `${API}/details/${encodeURIComponent(item.id)}`, target: '_blank', rel: 'noopener' }));
+  dlg.replaceChildren(
+    el('button', { className: 'close', textContent: '✕', ariaLabel: 'Close', onclick: () => dlg.close() }),
+    stage,
+    el('div', { className: 'info' }, el('h3', { textContent: item.title }), el('div', { className: 'meta', textContent: item.year }),
+      el('p', { textContent: item.desc }), actions, status, eps));
+  if (!dlg.open) dlg.showModal();
+
+  const embed = message => {
+    status.textContent = message;
+    stage.replaceChildren(el('iframe', { src: `${API}/embed/${encodeURIComponent(item.id)}`, allow: 'fullscreen', allowFullscreen: true, title: item.title }));
+  };
+  let vids = [];
+  try {
+    const r = await fetch(`${API}/metadata/${encodeURIComponent(item.id)}`);
+    vids = playable((await r.json()).files || []);
+  } catch {}
+  if (mine !== opened) return;
+  if (!vids.length) return embed('Using the Internet Archive player for this title.');
+
+  const saved = () => store.get('progress', {})[item.id];
+  function play(i, start) {
+    const v = vids[i];
+    const video = el('video', { controls: true, playsInline: true, preload: 'metadata', poster: img(item.id) });
+    video.src = `${API}/download/${encodeURIComponent(item.id)}/${v.name.split('/').map(encodeURIComponent).join('/')}`;
+    video.onloadedmetadata = () => {
+      const p = saved()?.files[v.name];
+      if (p && p.t < p.d - 30) video.currentTime = p.t;
+    };
+    let last = 0;
+    const save = () => {
+      if (!video.duration || video.currentTime < 5 || mine !== opened) return;
+      const all = store.get('progress', {});
+      const files = all[item.id]?.files || {};
+      delete files[v.name];
+      files[v.name] = { t: video.currentTime, d: video.duration };
+      all[item.id] = { item, files, last: v.name, at: Date.now() };
+      store.set('progress', all);
+    };
+    video.ontimeupdate = () => { if (Math.abs(video.currentTime - last) > 5) { last = video.currentTime; save(); } };
+    video.onpause = save;
+    video.onended = () => { if (i + 1 < vids.length) play(i + 1, true); };
+    video.onerror = () => embed('This file would not play directly, so the Internet Archive player is shown.');
+    dlg.querySelector('video')?.pause();
+    stage.replaceChildren(video);
+    status.textContent = vids.length > 1 ? `${vids.length} videos` : '';
+    [...eps.querySelectorAll('button')].forEach((b, n) => b.classList.toggle('on', n === i));
+    if (start) video.play().catch(() => {});
+  }
+  if (vids.length > 1) eps.append(...vids.map((v, i) => el('li', {}, el('button', { textContent: `${i + 1}. ${v.title}`, onclick: () => play(i, true) }))));
+  play(Math.max(0, vids.findIndex(v => v.name === saved()?.last)), autoplay);
+}
+
+for (const [key, name] of [['home', 'Home'], ['movies', 'Movies'], ['tv', 'TV Shows'], ['list', 'My List']]) {
+  const b = el('button', { textContent: name, onclick: () => { tab = key; $('search').value = ''; render(); scrollTo(0, 0); } });
+  b.dataset.tab = key;
+  $('nav').append(b);
+}
+let timer;
+$('search').oninput = () => { clearTimeout(timer); timer = setTimeout(render, 450); };
+render();
+</script>
+</body>
+</html>
